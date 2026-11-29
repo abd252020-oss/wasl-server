@@ -12,6 +12,7 @@ const DATA_FILE = process.env.DATA_FILE || path.join(__dirname, "data.json");
 const ALLOWED_ORIGIN = process.env.ALLOWED_ORIGIN || "*";
 const MAX_BODY = 100 * 1024;
 const CODE_TTL = 10 * 60 * 1000; // 10 دقائق
+console.log(`[إعداد] nodemailer: ${nodemailer ? "موجود" : "غير مثبّت (شغّل npm install)"} | SMTP_USER: ${process.env.SMTP_USER ? "موجود" : "مفقود"} | SMTP_PASS: ${process.env.SMTP_PASS ? "موجود" : "مفقود"} | DEV_MODE: ${process.env.DEV_MODE || "0"}`);
 
 let db = { users: [], messages: [], sessions: {} };
 const streams = new Map();   // userId -> Set of SSE responses
@@ -62,12 +63,18 @@ async function sendCode(channel, to, code) {
     throw new Error("خدمة إرسال البريد غير مفعّلة على الخادم");
   }
   const t = nodemailer.createTransport({ service: "gmail", auth: { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS } });
-  await t.sendMail({
-    from: `"وصل" <${process.env.SMTP_USER}>`,
-    to,
-    subject: "رمز التحقق - وصل",
-    text: `رمز التحقق الخاص بك هو: ${code}\nصالح لمدة 10 دقائق. لا تشاركه مع أحد.`
-  });
+  try {
+    await t.sendMail({
+      from: `"وصل" <${process.env.SMTP_USER}>`,
+      to,
+      subject: "رمز التحقق - وصل",
+      text: `رمز التحقق الخاص بك هو: ${code}\nصالح لمدة 10 دقائق. لا تشاركه مع أحد.`
+    });
+  } catch (err) {
+    console.error("[فشل إرسال البريد]", err.code || "", err.message);
+    if (err.code === "EAUTH") throw new Error("فشل الدخول إلى حساب Gmail على الخادم، تحقق من SMTP_USER وكلمة مرور التطبيق");
+    throw new Error("تعذر إرسال البريد الإلكتروني، حاول مرة أخرى لاحقاً");
+  }
 }
 
 function publicUser(u) { return { id: u.id, name: u.name, phone: u.phone, about: u.about || "" }; }
@@ -121,6 +128,9 @@ async function handle(req, res) {
   const url = new URL(req.url, "http://localhost");
   const p = url.pathname;
   if (req.method === "OPTIONS") return send(res, 204, {});
+  if (req.method === "GET" && p === "/api/health") {
+    return send(res, 200, { ok: true, mail: Boolean(nodemailer && process.env.SMTP_USER && process.env.SMTP_PASS), devMode: process.env.DEV_MODE === "1" });
+  }
 
   // الخطوة 1: إرسال الرمز إلى البريد أو الرقم الذي كتبه المستخدم
   if (req.method === "POST" && p === "/api/auth/start") {
